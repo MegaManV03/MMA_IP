@@ -485,7 +485,7 @@ def prepareForMl(trainDf: pd.DataFrame, valDf: pd.DataFrame, testDf: pd.DataFram
 ]
 
     binaryCols = ["has_pool", "has_sea_view", "has_garage", "has_close_to_town", "has_outdoor_surface"] + tagFeatureCols
-    categoricalCols = ["location", "title", "property_type"]
+    categoricalCols = ["location", "property_type"]
     identifierCols = ["reference"]
 
     categoryLevels = {
@@ -568,7 +568,7 @@ def main() -> None:
         "outdoor_surface_sqm",
         "plot_area_sqm",
     ]
-    categoricalOverviewCols = ["location", "title", "property_type"]
+    categoricalOverviewCols = ["location", "property_type"]
     print("2")
     describeDataset(baseDf, numericOverviewCols, categoricalOverviewCols)
     print("3")
