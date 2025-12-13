@@ -319,46 +319,84 @@ def extractTextFeatures(dataFrame: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
+def compute_image_features_from_sources(folder_path: Path | None = None, explicit_paths: list[Path] | None = None) -> dict[str, float | int]:
+    candidate_files: list[Path] = []
+
+    if folder_path is not None:
+        try:
+            folder = Path(folder_path)
+            if folder.exists() and folder.is_dir():
+                for image_path in folder.iterdir():
+                    if image_path.is_file() and image_path.suffix.lower() in IMAGE_EXTENSIONS:
+                        candidate_files.append(image_path)
+        except Exception:
+            pass
+
+    if explicit_paths:
+        for path in explicit_paths:
+            try:
+                candidate = Path(path)
+            except Exception:
+                continue
+            if candidate.exists() and candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS:
+                candidate_files.append(candidate)
+
+    unique_files: list[Path] = []
+    seen: set[Path] = set()
+    for file_path in candidate_files:
+        try:
+            resolved = file_path.resolve()
+        except Exception:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        unique_files.append(file_path)
+
+    brightnessValues: list[float] = []
+    contrastValues: list[float] = []
+    redValues: list[float] = []
+    greenValues: list[float] = []
+    blueValues: list[float] = []
+    processed_images = 0
+
+    for image_path in unique_files:
+        try:
+            with Image.open(image_path) as img:
+                rgbImg = img.convert("RGB")
+                rgbStats = ImageStat.Stat(rgbImg)
+                meanR, meanG, meanB = rgbStats.mean
+                redValues.append(meanR)
+                greenValues.append(meanG)
+                blueValues.append(meanB)
+
+                grayImg = rgbImg.convert("L")
+                grayStats = ImageStat.Stat(grayImg)
+                brightness = float(grayStats.mean[0])
+                contrast = float(grayStats.stddev[0])
+                brightnessValues.append(brightness)
+                contrastValues.append(contrast)
+            processed_images += 1
+        except Exception:
+            continue
+
+    return {
+        "number_of_images": processed_images,
+        "average_brightness": float(np.mean(brightnessValues)) if brightnessValues else np.nan,
+        "average_contrast": float(np.mean(contrastValues)) if contrastValues else np.nan,
+        "avg_red": float(np.mean(redValues)) if redValues else np.nan,
+        "avg_green": float(np.mean(greenValues)) if greenValues else np.nan,
+        "avg_blue": float(np.mean(blueValues)) if blueValues else np.nan,
+    }
+
+
 def extractImageFeatures(dataFrame: pd.DataFrame) -> pd.DataFrame:
     records = []
     for ref in dataFrame["reference"]:
         folder = IMG_DIR / ref
-        brightnessValues = []
-        contrastValues = []
-        redValues = []
-        greenValues = []
-        blueValues = []
-        numImages = 0
-        if folder.exists() and folder.is_dir():
-            for imagePath in folder.iterdir():
-                if imagePath.suffix.lower() not in IMAGE_EXTENSIONS:
-                    continue
-                try:
-                    with Image.open(imagePath) as img:
-                        rgbImg = img.convert("RGB")
-                        rgbStats = ImageStat.Stat(rgbImg)
-                        meanR, meanG, meanB = rgbStats.mean
-                        redValues.append(meanR)
-                        greenValues.append(meanG)
-                        blueValues.append(meanB)
-                        grayImg = rgbImg.convert("L")
-                        grayStats = ImageStat.Stat(grayImg)
-                        brightness = float(grayStats.mean[0])
-                        contrast = float(grayStats.stddev[0])
-                        brightnessValues.append(brightness)
-                        contrastValues.append(contrast)
-                    numImages += 1
-                except Exception:
-                    continue
-        record = {
-            "reference": ref,
-            "number_of_images": numImages,
-            "average_brightness": float(np.mean(brightnessValues)) if brightnessValues else np.nan,
-            "average_contrast": float(np.mean(contrastValues)) if contrastValues else np.nan,
-            "avg_red": float(np.mean(redValues)) if redValues else np.nan,
-            "avg_green": float(np.mean(greenValues)) if greenValues else np.nan,
-            "avg_blue": float(np.mean(blueValues)) if blueValues else np.nan,
-        }
+        feature_dict = compute_image_features_from_sources(folder_path=folder)
+        record = {"reference": ref}
+        record.update(feature_dict)
         records.append(record)
     return pd.DataFrame(records)
 

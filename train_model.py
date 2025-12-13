@@ -6,11 +6,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from PIL import Image, ImageStat
 from sklearn.neural_network import MLPRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
+
+from process_data import (
+    CONTINUOUS_FEATURES,
+    MIN_TAG_FREQUENCY,
+    compute_image_features_from_sources,
+    encodeCategoricals,
+    normalizeFeatureTag,
+)
 
 warnings.filterwarnings('ignore', category=UserWarning)
 warnings.filterwarnings('ignore', category=pd.errors.PerformanceWarning)
@@ -36,8 +43,6 @@ _PRICE_MIN = None
 _PRICE_MAX = None
 TARGET_TRANSFORM = "sqrt"
 PRICE_CLIP_MULTIPLIER = 1.2
-
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 
 
 def transform_price(values):
@@ -318,11 +323,6 @@ def load_model_from_disk():
 
 
 def build_preprocessor():
-    from process_data import (
-        CONTINUOUS_FEATURES,
-        MIN_TAG_FREQUENCY,
-        normalizeFeatureTag
-    )
     from collections import Counter
 
     ui_train_df = pd.read_csv(BASE_DIR / "uiReadytrain.csv")
@@ -422,72 +422,6 @@ def _normalize_image_inputs(folder_value, paths_value):
     return folder_path, explicit_paths, has_reference
 
 
-def _compute_image_features_from_normalized(folder_path, explicit_paths, has_reference):
-    candidate_files = []
-    if folder_path and folder_path.exists() and folder_path.is_dir():
-        for file_path in folder_path.iterdir():
-            if file_path.is_file() and file_path.suffix.lower() in IMAGE_EXTENSIONS:
-                candidate_files.append(file_path)
-    if explicit_paths:
-        for path in explicit_paths:
-            if path.exists() and path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
-                candidate_files.append(path)
-
-    if not candidate_files and not has_reference:
-        return None
-
-    unique_files = []
-    seen = set()
-    for file_path in candidate_files:
-        resolved = file_path.resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        unique_files.append(file_path)
-
-    brightness_values = []
-    contrast_values = []
-    red_values = []
-    green_values = []
-    blue_values = []
-    processed_images = 0
-
-    for image_path in unique_files:
-        try:
-            with Image.open(image_path) as img:
-                rgb_img = img.convert("RGB")
-                rgb_stats = ImageStat.Stat(rgb_img)
-                mean_r, mean_g, mean_b = rgb_stats.mean
-                red_values.append(mean_r)
-                green_values.append(mean_g)
-                blue_values.append(mean_b)
-
-                gray_img = rgb_img.convert("L")
-                gray_stats = ImageStat.Stat(gray_img)
-                brightness_values.append(float(gray_stats.mean[0]))
-                contrast_values.append(float(gray_stats.stddev[0]))
-            processed_images += 1
-        except Exception:
-            continue
-
-    if processed_images == 0 and not has_reference:
-        return None
-
-    return {
-        'number_of_images': processed_images,
-        'average_brightness': float(np.mean(brightness_values)) if brightness_values else np.nan,
-        'average_contrast': float(np.mean(contrast_values)) if contrast_values else np.nan,
-        'avg_red': float(np.mean(red_values)) if red_values else np.nan,
-        'avg_green': float(np.mean(green_values)) if green_values else np.nan,
-        'avg_blue': float(np.mean(blue_values)) if blue_values else np.nan,
-    }
-
-
-def compute_image_features(image_folder_value=None, image_paths_value=None):
-    folder_path, explicit_paths, has_reference = _normalize_image_inputs(image_folder_value, image_paths_value)
-    return _compute_image_features_from_normalized(folder_path, explicit_paths, has_reference)
-
-
 def _apply_image_features(df, default_image_folder=None, default_image_paths=None):
     default_folder_path, default_explicit_paths, default_has_reference = _normalize_image_inputs(
         default_image_folder, default_image_paths
@@ -504,9 +438,10 @@ def _apply_image_features(df, default_image_folder=None, default_image_paths=Non
         if not has_reference:
             folder_path, explicit_paths, has_reference = default_folder_path, default_explicit_paths, default_has_reference
 
-        features = _compute_image_features_from_normalized(folder_path, explicit_paths, has_reference)
-        if features is None:
+        if not has_reference:
             continue
+
+        features = compute_image_features_from_sources(folder_path=folder_path, explicit_paths=explicit_paths)
         for key, value in features.items():
             df.at[idx, key] = value
 
@@ -515,8 +450,6 @@ def _apply_image_features(df, default_image_folder=None, default_image_paths=Non
 
 
 def preprocess_input(input_data, preprocessor, image_folder=None, image_paths=None):
-    from process_data import normalizeFeatureTag
-
     if isinstance(input_data, dict):
         df = pd.DataFrame([input_data])
     elif isinstance(input_data, pd.DataFrame):
@@ -590,18 +523,7 @@ def preprocess_input(input_data, preprocessor, image_folder=None, image_paths=No
     df[numeric_cols] = preprocessor['numeric_imputer'].transform(df[numeric_cols])
     df[numeric_cols] = preprocessor['scaler'].transform(df[numeric_cols])
 
-    def encode_categoricals(dataframe, categorical_cols, category_levels):
-        encoded_parts = []
-        for col in categorical_cols:
-            categories = category_levels.get(col, [])
-            cat_series = pd.Categorical(dataframe[col], categories=categories)
-            dummies = pd.get_dummies(cat_series, prefix=col).astype(int)
-            encoded_parts.append(dummies)
-        if encoded_parts:
-            return pd.concat(encoded_parts, axis=1)
-        return pd.DataFrame(index=dataframe.index)
-
-    encoded_df = encode_categoricals(df, preprocessor['categorical_cols'], preprocessor['category_levels'])
+    encoded_df = encodeCategoricals(df, preprocessor['categorical_cols'], preprocessor['category_levels'])
 
     final_df = pd.concat([
         df[numeric_cols],
