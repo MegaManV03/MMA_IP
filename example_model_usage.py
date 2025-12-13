@@ -1,4 +1,6 @@
-﻿from train_model import predict
+﻿from pathlib import Path
+
+from train_model import predict
 
 example_property = {
     'location': 'Marbella, Costa del Sol',
@@ -10,5 +12,7 @@ example_property = {
     'feature_list': 'Pool|Sea View|Garage|Air Conditioning'
 }
 
-predicted_price = predict(example_property)
+example_image_folder = Path(__file__).resolve().parent / 'images' / 'R4683133'
+
+predicted_price = predict(example_property, image_folder=example_image_folder)
 print(f"Predicted price: €{predicted_price[0]:,.2f}")

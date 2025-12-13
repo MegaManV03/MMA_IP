@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from PIL import Image, ImageStat
 from sklearn.neural_network import MLPRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.preprocessing import StandardScaler
@@ -35,6 +36,8 @@ _PRICE_MIN = None
 _PRICE_MAX = None
 TARGET_TRANSFORM = "sqrt"
 PRICE_CLIP_MULTIPLIER = 1.2
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 
 
 def transform_price(values):
@@ -364,7 +367,154 @@ def build_preprocessor():
     }
 
 
-def preprocess_input(input_data, preprocessor):
+def _normalize_image_folder_input(folder_value):
+    if folder_value is None or isinstance(folder_value, (list, tuple, set, dict)):
+        return None
+    try:
+        if pd.isna(folder_value):
+            return None
+    except Exception:
+        pass
+    folder_str = str(folder_value).strip()
+    if not folder_str:
+        return None
+    return Path(folder_str)
+
+
+def _normalize_image_paths_input(paths_value):
+    if paths_value is None:
+        return []
+    if isinstance(paths_value, np.ndarray):
+        iterable = paths_value.tolist()
+    elif isinstance(paths_value, (list, tuple, set)):
+        iterable = list(paths_value)
+    else:
+        iterable = [paths_value]
+
+    normalized = []
+    for item in iterable:
+        if item is None:
+            continue
+        if isinstance(item, np.ndarray):
+            normalized.extend(_normalize_image_paths_input(item.tolist()))
+            continue
+        if isinstance(item, (list, tuple, set)):
+            normalized.extend(_normalize_image_paths_input(item))
+            continue
+        try:
+            if pd.isna(item):
+                continue
+        except Exception:
+            pass
+        text = str(item).strip()
+        if not text:
+            continue
+        parts = [text] if "|" not in text else [part.strip() for part in text.split("|") if part.strip()]
+        for part in parts:
+            normalized.append(Path(part))
+    return normalized
+
+
+def _normalize_image_inputs(folder_value, paths_value):
+    folder_path = _normalize_image_folder_input(folder_value)
+    explicit_paths = _normalize_image_paths_input(paths_value)
+    has_reference = folder_path is not None or bool(explicit_paths)
+    return folder_path, explicit_paths, has_reference
+
+
+def _compute_image_features_from_normalized(folder_path, explicit_paths, has_reference):
+    candidate_files = []
+    if folder_path and folder_path.exists() and folder_path.is_dir():
+        for file_path in folder_path.iterdir():
+            if file_path.is_file() and file_path.suffix.lower() in IMAGE_EXTENSIONS:
+                candidate_files.append(file_path)
+    if explicit_paths:
+        for path in explicit_paths:
+            if path.exists() and path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+                candidate_files.append(path)
+
+    if not candidate_files and not has_reference:
+        return None
+
+    unique_files = []
+    seen = set()
+    for file_path in candidate_files:
+        resolved = file_path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        unique_files.append(file_path)
+
+    brightness_values = []
+    contrast_values = []
+    red_values = []
+    green_values = []
+    blue_values = []
+    processed_images = 0
+
+    for image_path in unique_files:
+        try:
+            with Image.open(image_path) as img:
+                rgb_img = img.convert("RGB")
+                rgb_stats = ImageStat.Stat(rgb_img)
+                mean_r, mean_g, mean_b = rgb_stats.mean
+                red_values.append(mean_r)
+                green_values.append(mean_g)
+                blue_values.append(mean_b)
+
+                gray_img = rgb_img.convert("L")
+                gray_stats = ImageStat.Stat(gray_img)
+                brightness_values.append(float(gray_stats.mean[0]))
+                contrast_values.append(float(gray_stats.stddev[0]))
+            processed_images += 1
+        except Exception:
+            continue
+
+    if processed_images == 0 and not has_reference:
+        return None
+
+    return {
+        'number_of_images': processed_images,
+        'average_brightness': float(np.mean(brightness_values)) if brightness_values else np.nan,
+        'average_contrast': float(np.mean(contrast_values)) if contrast_values else np.nan,
+        'avg_red': float(np.mean(red_values)) if red_values else np.nan,
+        'avg_green': float(np.mean(green_values)) if green_values else np.nan,
+        'avg_blue': float(np.mean(blue_values)) if blue_values else np.nan,
+    }
+
+
+def compute_image_features(image_folder_value=None, image_paths_value=None):
+    folder_path, explicit_paths, has_reference = _normalize_image_inputs(image_folder_value, image_paths_value)
+    return _compute_image_features_from_normalized(folder_path, explicit_paths, has_reference)
+
+
+def _apply_image_features(df, default_image_folder=None, default_image_paths=None):
+    default_folder_path, default_explicit_paths, default_has_reference = _normalize_image_inputs(
+        default_image_folder, default_image_paths
+    )
+    columns_present = any(col in df.columns for col in ("image_folder", "image_paths"))
+    if not columns_present and not default_has_reference:
+        return df
+
+    for idx, row in df.iterrows():
+        row_folder = row['image_folder'] if 'image_folder' in df.columns else None
+        row_paths = row['image_paths'] if 'image_paths' in df.columns else None
+
+        folder_path, explicit_paths, has_reference = _normalize_image_inputs(row_folder, row_paths)
+        if not has_reference:
+            folder_path, explicit_paths, has_reference = default_folder_path, default_explicit_paths, default_has_reference
+
+        features = _compute_image_features_from_normalized(folder_path, explicit_paths, has_reference)
+        if features is None:
+            continue
+        for key, value in features.items():
+            df.at[idx, key] = value
+
+    df.drop(columns=['image_folder', 'image_paths'], inplace=True, errors='ignore')
+    return df
+
+
+def preprocess_input(input_data, preprocessor, image_folder=None, image_paths=None):
     from process_data import normalizeFeatureTag
 
     if isinstance(input_data, dict):
@@ -383,6 +533,8 @@ def preprocess_input(input_data, preprocessor):
     df['total_surface'] = df['indoor_surface_sqm'] + df['outdoor_surface_sqm'].fillna(0)
     df['has_outdoor_surface'] = df['outdoor_surface_sqm'].notna().astype(int)
     df['feature_count'] = df.get('feature_list', '').apply(lambda x: 0 if pd.isna(x) or x == '' else len(str(x).split('|')))
+
+    df = _apply_image_features(df, image_folder, image_paths)
 
     for col in ['description_length', 'number_of_images', 'average_brightness', 'average_contrast', 'avg_red', 'avg_green', 'avg_blue']:
         if col not in df.columns:
@@ -467,7 +619,7 @@ def preprocess_input(input_data, preprocessor):
     return final_df
 
 
-def predict(input_data):
+def predict(input_data, image_folder=None, image_paths=None):
     global _CACHED_MODEL, _CACHED_PREPROCESSOR
 
     if _CACHED_MODEL is None:
@@ -489,7 +641,7 @@ def predict(input_data):
         _CACHED_PREPROCESSOR = build_preprocessor()
         print("Preprocessor built successfully!")
 
-    processed_data = preprocess_input(input_data, _CACHED_PREPROCESSOR)
+    processed_data = preprocess_input(input_data, _CACHED_PREPROCESSOR, image_folder=image_folder, image_paths=image_paths)
 
     predictions_transformed = _CACHED_MODEL.predict(processed_data.values)
     predictions = inverse_transform_price(predictions_transformed)
